@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-function createSaver({ saveResult = { id: 42 }, uploadError = null, invalidFile = false } = {}) {
+function createSaver({ saveResult = { id: 42 }, saveError = null, uploadError = null, invalidFile = false } = {}) {
   const source = fs.readFileSync(path.join(__dirname, '../src/lib/product-save.ts'), 'utf8');
   const javascript = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
@@ -16,6 +16,7 @@ function createSaver({ saveResult = { id: 42 }, uploadError = null, invalidFile 
     require: (name) => {
       if (name === '@/lib/api') return { api: async (action, options) => {
         calls.push({ action, options });
+        if (action === 'vendor/product/save' && saveError) throw saveError;
         if (action === 'vendor/product/upload' && uploadError) throw uploadError;
         return action === 'vendor/product/save' ? saveResult : null;
       } };
@@ -70,4 +71,57 @@ test('new product without a photo only makes the save request', async () => {
   const { saveProductWithPhoto, calls } = createSaver();
   await saveProductWithPhoto({ productId: null, body: {}, photo: null, onCreated: () => {} });
   assert.equal(calls.length, 1);
+});
+
+test('editing a product uploads its new photo against the existing product ID', async () => {
+  const { saveProductWithPhoto, calls, form } = createSaver();
+  await saveProductWithPhoto({
+    productId: 17,
+    body: { id: 99, name: 'Updated tomato' },
+    photo: { name: 'replacement.jpg' },
+    onCreated: () => assert.fail('Editing must not create a product'),
+  });
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].action, 'vendor/product/save');
+  assert.equal(calls[0].options.method, 'PATCH');
+  assert.equal(calls[0].options.body.id, 17);
+  assert.equal(calls[0].options.body.name, 'Updated tomato');
+  assert.equal(calls[1].action, 'vendor/product/upload');
+  assert.equal(calls[1].options.method, 'POST');
+  assert.equal(calls[1].options.form, form);
+  assert.deepEqual(form.fields, [['product_id', '17']]);
+});
+
+test('a failed product save preserves the error and skips photo upload and creation notification', async () => {
+  const saveError = new Error('Unable to save product');
+  const { saveProductWithPhoto, calls, form } = createSaver({ saveError });
+
+  await assert.rejects(saveProductWithPhoto({
+    productId: null,
+    body: { name: 'Tomato' },
+    photo: { name: 'photo.jpg' },
+    onCreated: () => assert.fail('A failed save must not report a created product'),
+  }), (error) => error === saveError);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'vendor/product/save');
+  assert.deepEqual(form.fields, []);
+});
+
+test('invalid server product IDs cannot trigger photo upload or creation notification', async () => {
+  for (const id of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, 'invalid', null, undefined]) {
+    const { saveProductWithPhoto, calls, form } = createSaver({ saveResult: { id } });
+
+    await assert.rejects(saveProductWithPhoto({
+      productId: null,
+      body: { name: 'Tomato' },
+      photo: { name: 'photo.jpg' },
+      onCreated: () => assert.fail(`Invalid ID ${id} must not be accepted`),
+    }), /valid product ID/);
+
+    assert.equal(calls.length, 1, `Invalid ID ${id} must not trigger an upload`);
+    assert.equal(calls[0].action, 'vendor/product/save');
+    assert.deepEqual(form.fields, []);
+  }
 });
