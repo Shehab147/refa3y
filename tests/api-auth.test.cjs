@@ -131,3 +131,28 @@ test('invalid responses do not log sensitive response bodies', async () => {
   assert.equal(JSON.stringify(errors).includes('1234567890'), false);
   assert.equal(errors[0][1].responseLength, 'bank account 1234567890'.length);
 });
+
+test('auth responses expose the top-level verification code while preserving data', async () => {
+  for (const data of [null, { token: 'example.signature', user: { id: 1 } }]) {
+    const { client, warnings, errors } = createClient({ rawBody: JSON.stringify({ status: 200, data, verification_code: '012345' }) });
+    let code;
+    const result = await client.api('auth/register', { authenticated: false, onVerificationCode: (value) => { code = value; } });
+    assert.equal(code, '012345');
+    assert.equal(JSON.stringify(result), JSON.stringify(data));
+    assert.equal(JSON.stringify([...warnings, ...errors]).includes('012345'), false);
+  }
+});
+
+test('missing or malformed verification codes clear the previous code', async () => {
+  for (const verification_code of [undefined, null, '', '12345', '1234567', 'abcdef', 123456]) {
+    const { client } = createClient({ rawBody: JSON.stringify({ status: 202, data: null, verification_code }) });
+    let code = '123456';
+    await client.api('auth/forgot-password', { authenticated: false, onVerificationCode: (value) => { code = value; } });
+    assert.equal(code, null);
+  }
+});
+
+test('failed auth requests do not expose a response verification code', async () => {
+  const { client } = createClient({ status: 422, rawBody: JSON.stringify({ status: 422, message: 'Invalid phone', data: null, verification_code: '123456' }) });
+  await assert.rejects(client.api('auth/register', { authenticated: false, onVerificationCode: () => assert.fail('Failed response must not supply a code') }), { status: 422 });
+});

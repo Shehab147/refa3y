@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-function loadScreen(file, store, router = {}) {
+function loadScreen(file, store, router = {}, params = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const javascript = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
@@ -13,9 +13,11 @@ function loadScreen(file, store, router = {}) {
   const modules = {
     'react/jsx-runtime': { jsx: element, jsxs: element },
     react: { useState: (initial) => [initial, () => {}] },
-    'expo-router': { Redirect: 'Redirect', router },
+    'expo-router': { Redirect: 'Redirect', router, useLocalSearchParams: () => params },
     'react-native': { Pressable: 'Pressable', Text: 'Text', View: 'View' },
     '@/components/app-store': { useAppStore: () => store },
+    '@/components/auth-ui': { AuthShell: 'AuthShell', Field: 'Field' },
+    '@/lib/api': { api: () => assert.fail('Rendering must not request the API'), ApiError: Error },
     '@/components/market-ui': { PrimaryButton: 'PrimaryButton', ListRow: 'ListRow', RoundButton: 'RoundButton', Screen: 'Screen', StatusPill: 'StatusPill' },
   };
   vm.runInNewContext(javascript, { exports, require: (name) => {
@@ -80,4 +82,26 @@ test('buyer sign-out does not navigate if secure storage deletion fails', async 
   find(Profile(), (node) => node.type === 'Pressable' && find(node, (child) => child.type === 'Text' && child.props.children === 'Sign out')).props.onPress();
   await new Promise(setImmediate);
   assert.equal(actions.length, 0);
+});
+
+test('verification screen displays the response code for buyers and vendors only when present', () => {
+  for (const role of ['buyer', 'vendor']) {
+    const store = { user: { role, phone: '01012345678' }, verificationCode: '012345' };
+    const Verification = loadScreen('src/app/(auth)/verification.tsx', store);
+    const codeText = find(Verification(), (node) => node.type === 'Text' && node.props.selectable);
+    assert.equal(codeText.props.children.join(''), 'Verification code: 012345');
+    store.verificationCode = null;
+    assert.equal(find(Verification(), (node) => node.type === 'Text' && node.props.selectable), undefined);
+  }
+});
+
+test('password reset screen displays only the response code for the requested phone', () => {
+  const store = { passwordReset: { phone: '01012345678', code: '012345' } };
+  const ResetPassword = loadScreen('src/app/(auth)/reset-password.tsx', store, {}, { phone: '01012345678' });
+  const codeText = find(ResetPassword(), (node) => node.type === 'Text' && node.props.selectable);
+  assert.equal(codeText.props.children.join(''), 'Verification code: 012345');
+  store.passwordReset.phone = '01087654321';
+  assert.equal(find(ResetPassword(), (node) => node.type === 'Text' && node.props.selectable), undefined);
+  store.passwordReset = null;
+  assert.equal(find(ResetPassword(), (node) => node.type === 'Text' && node.props.selectable), undefined);
 });

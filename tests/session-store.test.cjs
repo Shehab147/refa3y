@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-function createStore() {
+function createStore({ authCode = '012345' } = {}) {
   const source = fs.readFileSync(path.join(__dirname, '../src/components/app-store.tsx'), 'utf8');
   const javascript = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
@@ -34,7 +34,15 @@ function createStore() {
     },
   };
   class ApiError extends Error {}
-  const api = async (action) => {
+  const api = async (action, options) => {
+    if (action === 'auth/register') {
+      options.onVerificationCode(authCode);
+      return { token: 'example.signature', user: { id: 1, role: 'buyer' } };
+    }
+    if (action === 'auth/forgot-password') {
+      options.onVerificationCode(authCode);
+      return null;
+    }
     if (action === 'profile/get') return profile;
     if (action === 'catalog/products') return { items: [] };
     if (action === 'cart/get') return { note: null, items: [] };
@@ -83,4 +91,28 @@ test('a late profile response cannot sign the user back in after sign-out', asyn
   assert.equal(state.user, null);
   assert.equal(state.ready, true);
   assert.equal(state.loading, false);
+});
+
+test('registration retains the response code across refresh and clears it after verification', async () => {
+  const store = createStore();
+  store.resolveProfile({ id: 1, role: 'buyer', full_name: 'Test', phone: '123', email: null });
+  await store.render().register('Test', '123', 'password', 'buyer');
+  assert.equal(store.render().verificationCode, '012345');
+  await store.render().refresh();
+  assert.equal(store.render().verificationCode, '012345');
+  store.render().clearVerificationCode();
+  assert.equal(store.render().verificationCode, null);
+});
+
+test('password reset retains its phone and response code only until completion or sign-out', async () => {
+  const store = createStore();
+  await store.render().requestPasswordReset('01012345678');
+  assert.equal(store.render().passwordReset.phone, '01012345678');
+  assert.equal(store.render().passwordReset.code, '012345');
+  store.render().clearPasswordReset();
+  assert.equal(store.render().passwordReset, null);
+  await store.render().requestPasswordReset('01087654321');
+  await store.render().signOut();
+  assert.equal(store.render().passwordReset, null);
+  assert.equal(store.render().verificationCode, null);
 });

@@ -3,9 +3,11 @@ import { useState } from 'react';
 import { Text } from 'react-native';
 import { AuthShell, Field } from '@/components/auth-ui';
 import { PrimaryButton } from '@/components/market-ui';
-import { api, ApiError } from '@/lib/api';
+import { useAppStore } from '@/components/app-store';
+import { ApiError } from '@/lib/api';
 
 export default function ForgotPassword() {
+  const { requestPasswordReset } = useAppStore();
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -16,7 +18,7 @@ export default function ForgotPassword() {
     setLoading(true);
     setError(null);
     try {
-      await api('auth/forgot-password', { method: 'POST', authenticated: false, body: { phone } });
+      await requestPasswordReset(phone);
       router.push({ pathname: '/(auth)/reset-password', params: { phone } });
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Unable to request a verification code.');
